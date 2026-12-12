@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: bi-isp-rj-seguranca
+    runtime: python
+    plan: free
+    buildCommand: pip install uv && uv sync --frozen
+    startCommand: uv run gunicorn app:app --bind 0.0.0.0:$PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.14
