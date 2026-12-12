@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ISP-RJ | Painel Analítico de Segurança Pública</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div class="header-top">
+        <div class="brand">
+          <div class="brand-dot"></div>
+          <div>
+            <h1>Segurança Pública — Estado do Rio de Janeiro</h1>
+            <p class="subtitle">Painel analítico interativo • Arquitetura Medalhão (Bronze → Prata → Gold)</p>
+          </div>
+        </div>
+        <span class="pill-source">Fonte oficial: ISP-RJ (Base Municipal Mensal)</span>
+      </div>
+
+      {% if data %}
+      <form method="GET" action="/" id="filterForm" class="filter-bar">
+        <div class="filter-group">
+          <label for="metrica">Indicador</label>
+          <select name="metrica" id="metrica" onchange="this.form.submit()">
+            {% for group_name, items in data.grouped_metrics.items() %}
+              <optgroup label="{{ group_name }}">
+                {% for col, label in items %}
+                  <option value="{{ col }}" {% if col == data.selected_metric %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </optgroup>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="regiao">Região</label>
+          <select name="regiao" id="regiao" onchange="document.getElementById('municipio').value='Todos'; this.form.submit()">
+            <option value="Todas" {% if data.selected_regiao == "Todas" %}selected{% endif %}>Todo o Estado</option>
+            {% for r in data.regioes %}
+              <option value="{{ r }}" {% if r == data.selected_regiao %}selected{% endif %}>{{ r }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="municipio">Município</label>
+          <select name="municipio" id="municipio" onchange="this.form.submit()">
+            <option value="Todos" {% if data.selected_municipio == "Todos" %}selected{% endif %}>Todos os Municípios</option>
+            {% for m in data.municipios %}
+              <option value="{{ m }}" {% if m == data.selected_municipio %}selected{% endif %}>{{ m }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="ano_ini">Ano Inicial</label>
+          <select name="ano_ini" id="ano_ini" onchange="this.form.submit()">
+            {% for y in data.all_years %}
+              <option value="{{ y }}" {% if y == data.ano_ini %}selected{% endif %}>{{ y }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="ano_fim">Ano Final</label>
+          <select name="ano_fim" id="ano_fim" onchange="this.form.submit()">
+            {% for y in data.all_years %}
+              <option value="{{ y }}" {% if y == data.ano_fim %}selected{% endif %}>{{ y }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </form>
+      {% endif %}
+    </header>
+
+    {% if error %}
+      <div class="alert">{{ error }}</div>
+    {% elif data %}
+      <!-- KPIs -->
+      <section class="kpi-grid">
+        <div class="card kpi-card">
+          <span class="kpi-label">Total no Período ({{ data.ano_ini }}–{{ data.ano_fim }})</span>
+          <div class="kpi-value">{{ "{:,.0f}".format(data.total_valor).replace(",", ".") }}</div>
+          <div class="kpi-foot">
+            {% if data.escopo_label == "Todo o Estado" %}
+              100% do estado do RJ
+            {% else %}
+              {{ "%.1f"|format(data.participacao_estado)|replace(".", ",") }}% do total estadual
+            {% endif %}
+          </div>
+        </div>
+
+        <div class="card kpi-card">
+          <span class="kpi-label">Último Ano ({{ data.ultimo_ano }})</span>
+          <div class="kpi-value">{{ "{:,.0f}".format(data.ultimo_valor).replace(",", ".") }}</div>
+          <div class="kpi-foot">
+            {% if data.variacao_yoy is not none %}
+              <span class="badge {% if data.variacao_positiva %}badge-good{% else %}badge-bad{% endif %}">
+                {{ "%+.1f"|format(data.variacao_yoy)|replace(".", ",") }}%
+              </span>
+              vs. ano anterior
+            {% else %}
+              Sem ano anterior no recorte
+            {% endif %}
+          </div>
+        </div>
+
+        <div class="card kpi-card">
+          <span class="kpi-label">Média Anual</span>
+          <div class="kpi-value">{{ "{:,.0f}".format(data.media_anual).replace(",", ".") }}</div>
+          <div class="kpi-foot">{{ data.anos | length }} ano(s) • {{ data.escopo_label }}</div>
+        </div>
+
+        <div class="card kpi-card">
+          <span class="kpi-label">Ano de Pico</span>
+          <div class="kpi-value">{{ data.pico_ano }}</div>
+          <div class="kpi-foot">{{ "{:,.0f}".format(data.pico_valor).replace(",", ".") }} registros</div>
+        </div>
+      </section>
+
+      <!-- Linha 1 de Gráficos: Evolução Anual + Sazonalidade Mensal -->
+      <section class="charts-grid">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Evolução Anual — {{ data.selected_metric_label }}</h2>
+            <span class="card-meta">{{ data.escopo_label }}</span>
+          </div>
+          <div class="chart-box">
+            <canvas id="annualChart"></canvas>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Sazonalidade Mensal (Acumulado)</h2>
+            <span class="card-meta">{{ data.escopo_label }}</span>
+          </div>
+          <div class="chart-box">
+            <canvas id="monthlyChart"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <!-- Linha 2: Mapa Interativo do RJ + Distribuição por Região -->
+      <section class="charts-grid">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Mapa por Município — {{ data.selected_metric_label }}</h2>
+            <span class="card-meta">Clique no município para filtrar</span>
+          </div>
+          <div id="rjMap" class="map-box"></div>
+          <div class="map-legend">
+            <span id="mapStatus">Malha oficial IBGE (92 municípios do RJ)</span>
+            <div class="legend-scale">
+              <span>Menor</span>
+              <div class="legend-swatches">
+                <span style="background:#dbeafe"></span>
+                <span style="background:#93c5fd"></span>
+                <span style="background:#3b82f6"></span>
+                <span style="background:#1d4ed8"></span>
+                <span style="background:#1e3a8a"></span>
+              </div>
+              <span>Maior</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Distribuição por Região</h2>
+            <span class="card-meta">{{ data.ano_ini }}–{{ data.ano_fim }}</span>
+          </div>
+          <div class="chart-box" style="height: 360px;">
+            <canvas id="regionChart"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tabela Top Municípios -->
+      <section class="card">
+        <div class="table-controls">
+          <div>
+            <h2 class="card-title">Ranking — Top 15 Municípios ({{ data.selected_metric_label }})</h2>
+            <span class="card-meta">Recorte: {{ data.selected_regiao }} • {{ data.ano_ini }}–{{ data.ano_fim }}</span>
+          </div>
+          <input
+            type="text"
+            id="munSearch"
+            class="search-input"
+            placeholder="Filtrar município na tabela..."
+            onkeyup="filterTable()"
+          />
+        </div>
+
+        <div class="table-wrap">
+          <table id="munTable">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Município</th>
+                <th>Região</th>
+                <th>Proporção</th>
+                <th class="num-col">% do Recorte</th>
+                <th class="num-col">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in data.top_municipios %}
+                <tr class="{% if row.fmun == data.selected_municipio %}row-selected{% endif %}">
+                  <td class="rank-num">{{ row.rank }}</td>
+                  <td><strong>{{ row.fmun }}</strong></td>
+                  <td style="color: var(--text-muted);">{{ row.regiao }}</td>
+                  <td class="bar-cell">
+                    <div class="bar-track">
+                      <div class="bar-fill" style="width: {{ '%.1f'|format(row.pct_bar) }}%;"></div>
+                    </div>
+                  </td>
+                  <td class="num-col" style="color: var(--text-muted);">
+                    {{ "%.1f"|format(row.pct_total)|replace(".", ",") }}%
+                  </td>
+                  <td class="num-col">
+                    {{ "{:,.0f}".format(row.valor).replace(",", ".") }}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    {% endif %}
+  </div>
+
+  {% if data %}
+  <script>
+    const fmt = new Intl.NumberFormat("pt-BR");
+    Chart.defaults.color = "#475569";
+    Chart.defaults.font.family = "'Inter', system-ui, sans-serif";
+    Chart.defaults.font.size = 12;
+
+    const anos = {{ data.anos | tojson }};
+    const valores = {{ data.valores | tojson }};
+    const mensalLabels = {{ data.mensal_labels | tojson }};
+    const mensalValues = {{ data.mensal_values | tojson }};
+    const regiaoLabels = {{ data.regiao_labels | tojson }};
+    const regiaoValues = {{ data.regiao_values | tojson }};
+    const metricLabel = {{ data.selected_metric_label | tojson }};
+    const mapData = {{ data.map_data | tojson }};
+    const selectedMunicipio = {{ data.selected_municipio | tojson }};
+
+    // 1. Gráfico de Evolução Anual
+    const annualCtx = document.getElementById("annualChart").getContext("2d");
+    const gradient = annualCtx.createLinearGradient(0, 0, 0, 290);
+    gradient.addColorStop(0, "rgba(37, 99, 235, 0.22)");
+    gradient.addColorStop(1, "rgba(37, 99, 235, 0.0)");
+
+    new Chart(annualCtx, {
+      type: "line",
+      data: {
+        labels: anos,
+        datasets: [{
+          label: metricLabel,
+          data: valores,
+          borderColor: "#2563eb",
+          backgroundColor: gradient,
+          borderWidth: 2.5,
+          pointBackgroundColor: "#ffffff",
+          pointBorderColor: "#2563eb",
+          pointBorderWidth: 2,
+          pointRadius: 4,
+          pointHoverRadius: 6,
+          tension: 0.28,
+          fill: true
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            backgroundColor: "#0f172a",
+            padding: 10,
+            callbacks: { label: (ctx) => ` ${metricLabel}: ${fmt.format(ctx.parsed.y)}` }
+          }
+        },
+        scales: {
+          x: { grid: { display: false } },
+          y: { grid: { color: "#e2e8f0" }, ticks: { callback: (v) => fmt.format(v) } }
+        }
+      }
+    });
+
+    // 2. Gráfico de Sazonalidade Mensal
+    new Chart(document.getElementById("monthlyChart"), {
+      type: "bar",
+      data: {
+        labels: mensalLabels,
+        datasets: [{
+          label: metricLabel,
+          data: mensalValues,
+          backgroundColor: "#0284c7",
+          hoverBackgroundColor: "#2563eb",
+          borderRadius: 6
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            backgroundColor: "#0f172a",
+            padding: 10,
+            callbacks: { label: (ctx) => ` ${fmt.format(ctx.parsed.y)} registros` }
+          }
+        },
+        scales: {
+          x: { grid: { display: false } },
+          y: { grid: { color: "#e2e8f0" }, ticks: { callback: (v) => fmt.format(v) } }
+        }
+      }
+    });
+
+    // 3. Gráfico de Barras Horizontal por Região (largura mínima no eixo Y evita cortar nomes)
+    new Chart(document.getElementById("regionChart"), {
+      type: "bar",
+      data: {
+        labels: regiaoLabels,
+        datasets: [{
+          label: metricLabel,
+          data: regiaoValues,
+          backgroundColor: "#2563eb",
+          hoverBackgroundColor: "#0284c7",
+          borderRadius: 6,
+          barThickness: 26
+        }]
+      },
+      options: {
+        indexAxis: "y",
+        responsive: true,
+        maintainAspectRatio: false,
+        layout: { padding: { left: 8, right: 14 } },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            backgroundColor: "#0f172a",
+            padding: 10,
+            callbacks: { label: (ctx) => ` ${fmt.format(ctx.parsed.x)} registros` }
+          }
+        },
+        scales: {
+          x: { grid: { color: "#e2e8f0" }, ticks: { callback: (v) => fmt.format(v) } },
+          y: {
+            grid: { display: false },
+            afterFit: (scale) => { scale.width = Math.max(scale.width, 138); }
+          }
+        }
+      }
+    });
+
+    // 4. Mapa Interativo do Estado do RJ (Leaflet + IBGE GeoJSON)
+    const map = L.map("rjMap", {
+      scrollWheelZoom: false,
+      attributionControl: true
+    }).setView([-22.25, -42.65], 7.5);
+    map.attributionControl.addAttribution("Malha oficial: IBGE");
+
+    const allVals = Object.values(mapData).map(d => d.valor).filter(v => v > 0);
+    const maxVal = allVals.length ? Math.max(...allVals) : 1;
+
+    function getColor(val) {
+      if (!val || val <= 0) return "#f1f5f9";
+      const ratio = val / maxVal;
+      if (ratio > 0.60) return "#1e3a8a";
+      if (ratio > 0.30) return "#1d4ed8";
+      if (ratio > 0.12) return "#3b82f6";
+      if (ratio > 0.03) return "#93c5fd";
+      return "#dbeafe";
+    }
+
+    fetch("https://servicodados.ibge.gov.br/api/v3/malhas/estados/33?formato=application/vnd.geo+json&qualidade=minima&intrarregiao=municipio")
+      .then(res => res.json())
+      .then(geojson => {
+        const layer = L.geoJSON(geojson, {
+          style: (feature) => {
+            const cod = String(feature.properties.codarea);
+            const info = mapData[cod];
+            const isSelected = info && info.nome === selectedMunicipio;
+            return {
+              fillColor: info ? getColor(info.valor) : "#f1f5f9",
+              weight: isSelected ? 2.8 : 1,
+              color: isSelected ? "#f59e0b" : "#ffffff",
+              fillOpacity: 0.88
+            };
+          },
+          onEachFeature: (feature, lyr) => {
+            const cod = String(feature.properties.codarea);
+            const info = mapData[cod];
+            if (info) {
+              lyr.bindTooltip(
+                `<strong>${info.nome}</strong><br/>Região: ${info.regiao}<br/>${metricLabel}: <strong>${fmt.format(info.valor)}</strong>`,
+                { sticky: true }
+              );
+              lyr.on("click", () => {
+                const regSelect = document.getElementById("regiao");
+                const munSelect = document.getElementById("municipio");
+                regSelect.value = "Todas";
+                let opt = Array.from(munSelect.options).find(o => o.value === info.nome);
+                if (!opt) {
+                  opt = new Option(info.nome, info.nome, true, true);
+                  munSelect.add(opt);
+                }
+                munSelect.value = info.nome;
+                document.getElementById("filterForm").submit();
+              });
+            }
+          }
+        }).addTo(map);
+        map.fitBounds(layer.getBounds(), { padding: [12, 12] });
+      })
+      .catch(() => {
+        document.getElementById("mapStatus").textContent = "Não foi possível carregar a malha do IBGE agora.";
+      });
+
+    function filterTable() {
+      const term = document.getElementById("munSearch").value.toLowerCase();
+      const rows = document.querySelectorAll("#munTable tbody tr");
+      rows.forEach((tr) => {
+        tr.style.display = tr.textContent.toLowerCase().includes(term) ? "" : "none";
+      });
+    }
+  </script>
+  {% endif %}
+</body>
+</html>
